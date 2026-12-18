@@ -23,15 +23,25 @@ ANSWER: {answer}"""
 
 
 def _ask(llm, prompt: str) -> dict:
-    data = llm.chat_json([{"role": "user", "content": prompt}], fast=False, max_tokens=300)
+    from config import settings
+
+    data = llm.chat_json([{"role": "user", "content": prompt}], fast=settings.judge_use_fast_model, max_tokens=400)
     val = data.get("pass")
     if isinstance(val, str):
         val = val.strip().lower() in ("true", "yes", "pass")
     return {"pass": bool(val), "reason": str(data.get("reason", ""))[:300]}
 
 
+MAX_SOURCE_CHARS = 2400  # chunks are up to ~1,700-2,200 chars: the judge must see the WHOLE source
+
+
 def judge_faithfulness(llm, answer: str, sources: list[dict]) -> dict:
-    src = "\n\n".join(f"[S{i}] {c['text'][:1200]}" for i, c in enumerate(sources, start=1))
+    from generation.answer import source_label
+
+    # The label tells the judge WHICH Direction / paragraph each source comes from: chunk text only says
+    # "the bank", so without it a correct "payments bank" claim was marked unsupported (q006).
+    src = "\n\n".join(f"[S{i}] ({source_label(c)})\n{c['text'][:MAX_SOURCE_CHARS]}"
+                      for i, c in enumerate(sources, start=1))
     return _ask(llm, FAITHFULNESS.format(sources=src or "(none)", answer=answer))
 
 

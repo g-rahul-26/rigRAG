@@ -95,32 +95,37 @@ class Store:
 
     # ---- filters -------------------------------------------------------
     @staticmethod
-    def _chroma_where(regulators: list[str] | None, years: tuple[int, int] | None):
+    def _chroma_where(regulators: list[str] | None, years: tuple[int, int] | None, doc_ids: list[str] | None = None):
         conds = []
         if regulators:
             conds.append({"regulator": {"$in": list(regulators)}})
         if years:
             conds += [{"year": {"$gte": years[0]}}, {"year": {"$lte": years[1]}}]
+        if doc_ids:  # institution filter: only these Directions
+            conds.append({"doc_id": {"$in": list(doc_ids)}})
         if not conds:
             return None
         return conds[0] if len(conds) == 1 else {"$and": conds}
 
-    def _passes(self, c: dict, regulators, years) -> bool:
+    def _passes(self, c: dict, regulators, years, doc_ids=None) -> bool:
         if regulators and c["regulator"] not in regulators:
             return False
         if years and not (years[0] <= int(c["year"] or 0) <= years[1]):
             return False
+        if doc_ids and c["doc_id"] not in doc_ids:
+            return False
         return True
 
     # ---- searches ------------------------------------------------------
-    def dense(self, query: str, k: int, regulators=None, years=None, query_vec: np.ndarray | None = None) -> list[tuple[str, float]]:
+    def dense(self, query: str, k: int, regulators=None, years=None, query_vec: np.ndarray | None = None,
+              doc_ids=None) -> list[tuple[str, float]]:
         vec = query_vec if query_vec is not None else self.embedder.embed_query(query)
         res = self.col.query(query_embeddings=[vec.tolist()], n_results=min(k, len(self.chunks)),
-                             where=self._chroma_where(regulators, years))
+                             where=self._chroma_where(regulators, years, doc_ids))
         ids, dists = res["ids"][0], res["distances"][0]
         return [(i, 1 - d) for i, d in zip(ids, dists)]
 
-    def keyword(self, query: str, k: int, regulators=None, years=None) -> list[tuple[str, float]]:
+    def keyword(self, query: str, k: int, regulators=None, years=None, doc_ids=None) -> list[tuple[str, float]]:
         scores = self.bm25.get_scores(tokenize(query))
         order = np.argsort(scores)[::-1]
         out = []
@@ -128,7 +133,7 @@ class Store:
             if scores[idx] <= 0:
                 break
             cid = self.bm25_ids[idx]
-            if self._passes(self.chunks[cid], regulators, years):
+            if self._passes(self.chunks[cid], regulators, years, doc_ids):
                 out.append((cid, float(scores[idx])))
             if len(out) >= k:
                 break

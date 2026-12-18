@@ -39,9 +39,12 @@ def fmt(x, pct=True):
     return f"{x * 100:.0f}%" if pct else f"{x:.2f}"
 
 
-def evaluate_version(version: str, items: list[dict], store: Store, args, judge_llm) -> tuple[dict, list[dict]]:
+def evaluate_version(version: str, items: list[dict], store: Store, args, judge_llm,
+                     trace_path: Path | None = None) -> tuple[dict, list[dict]]:
     rag = RegRAG(version=version, store=store)
     traces = []
+    trace_file = open(trace_path, "w", encoding="utf-8") if trace_path else None
+    stopped = False
     for i, item in enumerate(items, 1):
         t0 = time.time()
         rec = {"id": item["id"], "version": version, "question": item["question"], "type": item.get("type", "factual")}
@@ -52,9 +55,18 @@ def evaluate_version(version: str, items: list[dict], store: Store, args, judge_
             else:
                 res = rag.ask(item["question"])
         except Exception as e:
+            if "DAILY_LIMIT" in str(e):
+                stopped = True
+                print(f"\n  STOPPED at question {i}: the free DAILY token quota is used up for every provider.\n"
+                      f"  {str(e)[:300]}\n"
+                      "  Finished answers are cached - re-run the SAME command later and it continues quickly.\n")
+                break
             print(f"  [{i}] ERROR {e}")
             rec["error"] = str(e)[:300]
             traces.append(rec)
+            if trace_file:
+                trace_file.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                trace_file.flush()
             continue
 
         sources = res["sources"]
@@ -65,29 +77,48 @@ def evaluate_version(version: str, items: list[dict], store: Store, args, judge_
                     "latency": round(time.time() - t0, 2), "llm_calls": res["debug"].get("llm_calls")})
 
         if rec["type"] == "not_in_corpus":
-            rec["abstained"] = float(res["not_found"])
+            # retrieval always returns chunks, so refusal can only be measured when answers are generated
+            rec["abstained"] = None if args.retrieval_only else float(res["not_found"])
         else:
             rec["hit@1"] = hit_at_k(sources, item, 1)
             rec["hit@k"] = hit_at_k(sources, item, settings.final_k)
             rec["mrr"] = reciprocal_rank(sources, item)
             rec["candidate_recall"] = hit_at_k(candidates, item, len(candidates)) if candidates else None
             if not args.retrieval_only:
-                rec["citation_hit"] = float(any(doc_matches(c, item) or item.get("expected_doc", "") in c.get("also_in_ids", []) for c in res["citations"]))
+                rec["citation_hit"] = float(any(doc_matches(c, item.get("expected_doc", "")) or item.get("expected_doc", "") in c.get("also_in_ids", []) for c in res["citations"]))
                 rec["wrongly_abstained"] = float(res["not_found"])
                 if judge_llm is not None and not res["not_found"]:
-                    f = judge_faithfulness(judge_llm, res["answer"], sources)
-                    c = judge_correctness(judge_llm, item["question"], res["answer"], item.get("expected_answer", ""))
-                    rec.update({"faithful": float(f["pass"]), "faithful_reason": f["reason"],
-                                "correct": float(c["pass"]), "correct_reason": c["reason"]})
+                    try:
+                        f = judge_faithfulness(judge_llm, res["answer"], sources)
+                        c = judge_correctness(judge_llm, item["question"], res["answer"], item.get("expected_answer", ""))
+                        rec.update({"faithful": float(f["pass"]), "faithful_reason": f["reason"],
+                                    "correct": float(c["pass"]), "correct_reason": c["reason"]})
+                    except Exception as e:  # one failed judge call must not kill a 30-minute run
+                        if "DAILY_LIMIT" in str(e):
+                            print(f"\n  STOPPED at question {i}: judge daily quota used up. Re-run later (answers are cached).\n")
+                            rec["judge_error"] = "DAILY_LIMIT"
+                            traces.append(rec)
+                            if trace_file:
+                                trace_file.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                                trace_file.flush()
+                            stopped = True
+                            break
+                        rec["judge_error"] = str(e)[:300]
+                        print(f"  [{i}] judge failed: {str(e)[:120]}")
                 elif judge_llm is not None:
                     rec.update({"faithful": 1.0, "correct": 0.0, "correct_reason": "abstained"})
         traces.append(rec)
-        status = f"hit@k={rec.get('hit@k', rec.get('abstained'))}"
+        if trace_file:  # saved as we go, so a crash never loses finished questions
+            trace_file.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            trace_file.flush()
+        status = f"hit@k={rec['hit@k']}" if "hit@k" in rec else f"refused={rec.get('abstained')}"
         if "correct" in rec:
             status += f" correct={rec['correct']:.0f} faithful={rec['faithful']:.0f}"
         print(f"  [{i}/{len(items)}] {status}  {item['question'][:70]}")
         time.sleep(args.sleep)
 
+    if trace_file:
+        trace_file.close()
     ok = [t for t in traces if "error" not in t]
     fact = [t for t in ok if t["type"] != "not_in_corpus"]
     neg = [t for t in ok if t["type"] == "not_in_corpus"]
@@ -100,6 +131,7 @@ def evaluate_version(version: str, items: list[dict], store: Store, args, judge_
         "wrongly_abstained": mean([t.get("wrongly_abstained") for t in fact]),
         "abstain_when_unanswerable": mean([t.get("abstained") for t in neg]),
         "avg_latency_s": mean([t.get("latency") for t in ok]), "avg_llm_calls": mean([t.get("llm_calls") for t in ok]),
+        "complete": not stopped,
     }
     return summary, traces
 
@@ -139,21 +171,27 @@ def main() -> None:
     store = Store(settings.processed_dir, settings.index_dir, get_embedder(settings.embed_model))
     judge_llm = None
     if not args.retrieval_only and not args.no_judge:
-        from generation.llm import LLM
-        judge_llm = LLM()
+        from generation.llm import LLM, judge_providers
+        jp = judge_providers()
+        judge_llm = LLM(providers=jp)
+        print(f"Judge: {jp[0].name} / {jp[0].fast_model if settings.judge_use_fast_model else jp[0].model}")
 
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     rows = []
     for v in args.versions:
         print(f"\n=== {v}: {VERSION_NAMES[v]} ({len(items)} questions) ===")
-        summary, traces = evaluate_version(v, items, store, args, judge_llm)
+        summary, traces = evaluate_version(v, items, store, args, judge_llm, RESULTS / f"{stamp}_{v}.jsonl")
         rows.append(summary)
-        with open(RESULTS / f"{stamp}_{v}.jsonl", "w", encoding="utf-8") as f:
-            for t in traces:
-                f.write(json.dumps(t, ensure_ascii=False) + "\n")
+        if not summary["complete"]:
+            rest = args.versions[args.versions.index(v) + 1:]
+            if rest:
+                print(f"  Skipping {', '.join(rest)}: no daily quota left. Run them later.")
+            break
 
     md = to_markdown(rows)
+    if any(not r["complete"] for r in rows):
+        md += "\n\n(INCOMPLETE: a run stopped early on the daily quota - numbers cover only the finished questions.)"
     print("\n" + md)
     (RESULTS / f"{stamp}_summary.md").write_text(md + "\n", encoding="utf-8")
     with open(RESULTS / f"{stamp}_summary.csv", "w", newline="", encoding="utf-8") as f:

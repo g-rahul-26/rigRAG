@@ -19,6 +19,7 @@ from retrieval import crag, query_transform
 from retrieval.dedupe import dedupe
 from retrieval.embeddings import get_embedder
 from retrieval.hybrid import rrf
+from retrieval.institution import chunk_institutions, detect_institutions, labels, mentions_bank_generically
 from retrieval.rerank import rerank
 from retrieval.router import route
 from retrieval.store import Store
@@ -50,30 +51,49 @@ class RegRAG:
         return self._llm
 
     # ------------------------------------------------------------------ retrieval
-    def _search(self, query: str, k: int, regulators, years):
+    def _search(self, query: str, k: int, regulators, years, doc_ids=None):
         if self.cfg["hybrid"]:
-            return [self.store.dense(query, k, regulators, years), self.store.keyword(query, k, regulators, years)]
-        return [self.store.dense(query, k, regulators, years)]
+            return [self.store.dense(query, k, regulators, years, doc_ids=doc_ids),
+                    self.store.keyword(query, k, regulators, years, doc_ids=doc_ids)]
+        return [self.store.dense(query, k, regulators, years, doc_ids=doc_ids)]
 
-    def _retrieve_once(self, q: str, regulators, years, debug: dict) -> list[dict]:
+    def _institution_scope(self, question: str, q: str, debug: dict):
+        """Phase 6. Returns (doc_ids to search or None, prefer-function for dedupe or None)."""
+        if not settings.institution_filter:
+            return None, None
+        text = f"{question} {q}"
+        named = detect_institutions(text)
+        if named:
+            doc_ids = sorted({c["doc_id"] for c in self.store.chunks.values()
+                              if named & set(chunk_institutions(c))})
+            if doc_ids:
+                debug["institution_filter"] = labels(named)
+                return doc_ids, None
+        if mentions_bank_generically(text):
+            debug["institution_boost"] = "bank"
+            return None, lambda c: "bank" in chunk_institutions(c)
+        return None, None
+
+    def _retrieve_once(self, q: str, regulators, years, debug: dict, doc_ids=None, prefer=None) -> list[dict]:
         k, n = settings.candidates_k, settings.final_k
         queries = [q]
         if self.cfg["multi_query"]:
             try:
-                queries += query_transform.multi_query(self.llm, q)
+                # the LLM rewrites also get the regulatory terms (e.g. V-CIP, periodic updation) added
+                queries += [query_transform.expand_acronyms(x) for x in query_transform.multi_query(self.llm, q)]
             except Exception as e:
                 debug["errors"].append(f"multi_query: {e}")
         debug["queries"] = queries
 
         lists = []
         for qq in queries:
-            lists += self._search(qq, k, regulators, years)
+            lists += self._search(qq, k, regulators, years, doc_ids)
         if self.cfg["hyde"]:
             try:
                 passage = query_transform.hyde(self.llm, q)
                 debug["hyde"] = passage
                 vec = self.store.embedder.embed_passages([passage])[0]
-                lists.append(self.store.dense(passage, k, regulators, years, query_vec=vec))
+                lists.append(self.store.dense(passage, k, regulators, years, query_vec=vec, doc_ids=doc_ids))
             except Exception as e:
                 debug["errors"].append(f"hyde: {e}")
 
@@ -85,7 +105,7 @@ class RegRAG:
         else:
             ranked = fused
         chunks = [{**self.store.chunks[cid], "score": round(float(s), 4)} for cid, s in ranked]
-        unique = dedupe(chunks)
+        unique = dedupe(chunks, prefer=prefer)
         debug["duplicates_removed"] = len(chunks) - len(unique)
         return unique[:n]
 
@@ -111,9 +131,14 @@ class RegRAG:
         if regulators and not any(c["regulator"] in regulators for c in self.store.chunks.values()):
             regulators = None  # routed to a regulator we have no documents for
 
-        chunks = self._retrieve_once(q, regulators, years, debug)
+        doc_ids, prefer = self._institution_scope(question, q, debug)
+        chunks = self._retrieve_once(q, regulators, years, debug, doc_ids, prefer)
+        if not chunks and doc_ids:  # nothing in that institution's Direction -> search everything
+            debug["institution_filter_fallback"] = True
+            doc_ids = None
+            chunks = self._retrieve_once(q, regulators, years, debug, None, prefer)
         if not chunks and regulators:
-            chunks = self._retrieve_once(q, None, years, debug)
+            chunks = self._retrieve_once(q, None, years, debug, doc_ids, prefer)
 
         if self.cfg["crag"]:
             fast = settings.grader_use_fast_model
@@ -123,7 +148,7 @@ class RegRAG:
             if not kept:
                 retry_q = query_transform.rewrite_for_retry(self.llm, q)
                 debug["retry_query"] = retry_q
-                retry_chunks = self._retrieve_once(retry_q, regulators, years, debug)
+                retry_chunks = self._retrieve_once(retry_q, regulators, years, debug, doc_ids, prefer)
                 kept = crag.grade(self.llm, q, retry_chunks, fast=fast, debug=debug)
             if not kept and first:
                 # Safety net: the grader can be wrong. Give the answer model the top 3 original chunks;

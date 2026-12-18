@@ -18,6 +18,7 @@ from ingest.chunker import make_chunks  # noqa: E402
 from ingest.metadata import extract_metadata, normalise_circular  # noqa: E402
 from ingest.parser import parse_pdf  # noqa: E402
 from retrieval.embeddings import get_embedder  # noqa: E402
+from retrieval.institution import institutions_for_title  # noqa: E402
 from retrieval.store import build_store, write_jsonl  # noqa: E402
 
 
@@ -69,6 +70,9 @@ def build(raw_dir: Path, processed_dir: Path, index_dir: Path, embed_model: str,
         meta.update({"doc_id": doc_id, "file": path.name, "n_pages": parsed["n_pages"]})
         chunks = make_chunks(doc_id, meta, parsed["pages"], parsed["tables"],
                              settings.chunk_max_words, settings.chunk_min_words)
+        meta["institutions"] = institutions_for_title(meta["title"])  # e.g. ["payments_bank", "bank"]
+        for c in chunks:
+            c["institutions"] = meta["institutions"]
         meta["n_chunks"] = len(chunks)
         docs.append(meta)
         all_chunks.extend(chunks)

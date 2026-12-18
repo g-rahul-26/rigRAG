@@ -43,6 +43,15 @@ class Settings:
     gemini_api_key: str = _env("GEMINI_API_KEY", "")
     gemini_model: str = _env("GEMINI_MODEL", "gemini-flash-latest")
     gemini_fast_model: str = _env("GEMINI_FAST_MODEL", "gemini-flash-lite-latest")
+    # NVIDIA NIM (build.nvidia.com) - free developer API, ~40 requests/minute
+    nvidia_api_key: str = _env("NVIDIA_API_KEY", "")
+    nvidia_model: str = _env("NVIDIA_MODEL", "openai/gpt-oss-120b")
+    nvidia_fast_model: str = _env("NVIDIA_FAST_MODEL", "openai/gpt-oss-20b")
+    # NVIDIA_THINKING=off switches reasoning off for NVIDIA_MODEL / NVIDIA_FAST_MODEL (about 4x faster).
+    # It is never applied to the judge model.
+    nvidia_thinking: str = _env("NVIDIA_THINKING", "on").lower()
+    # Advanced/optional: raw extra request options as JSON (most people don't need this)
+    nvidia_extra_body: str = _env("NVIDIA_EXTRA_BODY", "")
     ollama_base_url: str = _env("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     ollama_model: str = _env("OLLAMA_MODEL", "llama3.2:3b")
     ollama_fast_model: str = _env("OLLAMA_FAST_MODEL", "llama3.2:3b")
@@ -53,12 +62,28 @@ class Settings:
     # Groq free tier ~8K tokens/minute -> keep the context small
     max_context_tokens: int = int(_env("MAX_CONTEXT_TOKENS", "2500"))
 
+    # Phase 6 institution filter: if the question names an institution type (NBFC, AIFI, payments bank ...),
+    # search only that type's Direction; if it just says "bank", prefer bank Directions among duplicates.
+    institution_filter: bool = _env("INSTITUTION_FILTER", "1") == "1"
+
     # ---------- chunking ----------
     chunk_max_words: int = int(_env("CHUNK_MAX_WORDS", "280"))
     chunk_min_words: int = int(_env("CHUNK_MIN_WORDS", "40"))
 
     # CRAG relevance grader: the small "fast" model was too strict -> use the main model by default
     grader_use_fast_model: bool = _env("GRADER_USE_FAST_MODEL", "0") == "1"
+
+    # LLM-as-judge for evals: by default the Groq FAST model, which has its OWN rate-limit bucket,
+    # so judging doesn't compete with answering. (Set JUDGE_PROVIDERS=gemini to use Gemini instead.)
+    judge_providers: list[str] = field(
+        default_factory=lambda: [p.strip() for p in _env("JUDGE_PROVIDERS", "groq").split(",") if p.strip()]
+    )
+    judge_use_fast_model: bool = _env("JUDGE_USE_FAST_MODEL", "1") == "1"
+    # Optional: force one judge model (e.g. JUDGE_MODEL=mistralai/mistral-large-4-1t-a52b with JUDGE_PROVIDERS=nvidia)
+    judge_model: str = _env("JUDGE_MODEL", "")
+    judge_timeout: float = float(_env("JUDGE_TIMEOUT", "180"))  # big judge models can be slow on free servers
+    # Reasoning models think before answering: give them a bigger minimum token budget per provider
+    min_max_tokens: dict = field(default_factory=lambda: {"nvidia": int(_env("NVIDIA_MIN_MAX_TOKENS", "1500"))})
 
     # ---------- misc ----------
     default_version: str = _env("DEFAULT_VERSION", "v6")
