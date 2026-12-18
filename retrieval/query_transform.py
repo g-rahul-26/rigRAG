@@ -22,14 +22,32 @@ GLOSSARY = {
 }
 
 
+# REVERSE glossary: everyday wording in the question -> the exact term the RBI text uses.
+# (The paragraph on V-CIP for KYC updation says "V-CIP" and "Updation / Periodic updation", while users ask about
+#  "video-based identification" and "updating / refreshing KYC" - so plain search ranked it ~32nd.)
+# Each entry: (pattern in the question, term to add, regex that means the term is already there)
+TERM_HINTS = [
+    (r"\bvideo[\s-]*(based\s+)?(kyc|customer\s+identification|identification|verification|call)\b",
+     "V-CIP (Video based Customer Identification Process)", r"\bv-?cip\b"),
+    (r"\b(updat(e|es|ed|ing)|refresh(es|ed|ing)?|re-?kyc|renew(al|ing)?)\b.{0,60}\b(kyc|know your customer)\b"
+     r"|\b(kyc|know your customer)\b.{0,60}\b(updat(e|es|ed|ing)|refresh(es|ed|ing)?|renew(al|ing)?)\b",
+     "updation / periodic updation of KYC", r"\b(periodic\s+)?updation\b"),
+]
+
+
 def expand_acronyms(question: str) -> str:
-    """'What is V-CIP?' -> 'What is V-CIP? (Video based Customer Identification Process)'"""
+    """'What is V-CIP?' -> 'What is V-CIP? (Video based Customer Identification Process)'
+    'Can I do video KYC to update my KYC?' -> '... (V-CIP (Video based ...); updation / periodic updation of KYC)'"""
     found = []
     for tok in re.findall(r"[A-Za-z][A-Za-z\-]+", question):
         full = GLOSSARY.get(tok.lower())
         if full and tok.isupper() or (full and "-" in tok):
             if full.lower() not in question.lower() and full not in found:
                 found.append(full)
+    low = question.lower()
+    for pattern, term, already in TERM_HINTS:
+        if re.search(pattern, low) and not re.search(already, low) and term not in found:
+            found.append(term)
     return f"{question} ({'; '.join(found)})" if found else question
 
 
