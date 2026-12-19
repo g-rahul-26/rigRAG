@@ -5,6 +5,8 @@ using Retrieval-Augmented Generation (RAG). **Every answer cites the exact Direc
 If the answer is not in the documents, it says *"not found"* instead of guessing.
 It understands English, Hindi and Hinglish.
 
+**▶ Live demo: [rigrag.streamlit.app](https://rigrag.streamlit.app/)** (free hosting: if the app was asleep, it wakes up in under a minute)
+
 ![RegRAG dark UI: an answer with an open citation card, and a friendly "not found" box for an off-topic question](docs/screenshot-dark.png)
 
 **Corpus:** 10 RBI KYC Directions (Commercial Banks, Small Finance Banks, Payments Banks, Local Area Banks,
