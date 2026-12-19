@@ -85,6 +85,10 @@ class Settings:
     # Reasoning models think before answering: give them a bigger minimum token budget per provider
     min_max_tokens: dict = field(default_factory=lambda: {"nvidia": int(_env("NVIDIA_MIN_MAX_TOKENS", "1500"))})
 
+    # Max seconds to wait on per-minute rate limits for ONE provider before trying the next one.
+    # The default suits evals (patient); the web app sets a small value so users aren't kept waiting.
+    rate_limit_max_wait: float = float(_env("RATE_LIMIT_MAX_WAIT", "300"))
+
     # ---------- misc ----------
     default_version: str = _env("DEFAULT_VERSION", "v6")
     use_cache: bool = _env("USE_LLM_CACHE", "1") == "1"

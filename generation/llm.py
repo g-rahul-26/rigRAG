@@ -135,6 +135,7 @@ class LLM:
                 if extra:
                     kwargs["extra_body"] = extra
             attempt = 0
+            waited = 0.0  # seconds spent waiting on this provider's rate limit
             while attempt < 6:
                 attempt += 1
                 try:
@@ -167,10 +168,13 @@ class LLM:
                     # 1) per-minute rate limit -> wait (resets every minute)
                     if status == 429 or "rate limit" in low:
                         wait = min(_retry_after(e) or 5 * attempt, 60)
-                        if attempt < 6:
+                        if attempt < 6 and waited + wait <= settings.rate_limit_max_wait:
                             print(f"[{p.name}] rate limited, waiting {wait:.0f}s ...")
                             time.sleep(wait)
+                            waited += wait
                             continue
+                        errors.append(f"{p.name}/{model}: RATE_LIMITED ({msg[:120]})")
+                        break
                     # 2) JSON mode failed / unsupported -> retry once as plain text (we parse JSON ourselves)
                     if json_mode and status == 400 and "response_format" in kwargs and (
                             "json" in low or "response_format" in low or "failed_generation" in low):
@@ -212,6 +216,24 @@ def nvidia_extra_body(model: str) -> dict:
     if settings.nvidia_thinking == "off" and is_answer_model:
         extra.setdefault("chat_template_kwargs", {})["enable_thinking"] = False
     return extra
+
+
+BUSY_MESSAGE = ("The free AI services behind this demo are busy right now (rate limit reached). "
+                "Please wait a minute and try again.")
+DAILY_MESSAGE = ("The free daily AI quota for this demo is used up. Please try again later "
+                 "(free quotas reset every day).")
+
+
+def friendly_error(e: Exception) -> str | None:
+    """A message for end users if the error is 'every provider is busy / out of quota', else None."""
+    low = str(e).lower()
+    if "daily_limit" in low:
+        return DAILY_MESSAGE
+    busy = ("rate_limited", "rate limit", "error code: 429", "error code: 502", "error code: 503", "error code: 529",
+            "overloaded", "timed out", "timeout", "connection error", "temporarily unavailable")
+    if isinstance(e, LLMError) and any(k in low for k in busy):
+        return BUSY_MESSAGE
+    return None
 
 
 def _is_daily_limit(low_msg: str) -> bool:

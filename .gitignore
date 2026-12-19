@@ -6,6 +6,9 @@ venv/
 rento/
 data/raw/**/*.pdf
 data/raw/**/*.json
+# the 10 public RBI KYC Directions ARE committed: the deployed app builds its index from them
+!data/raw/rbi/*.pdf
+!data/raw/rbi/*.json
 data/processed/
 data/index/
 data/cache/
