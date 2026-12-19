@@ -9,8 +9,8 @@ data/raw/**/*.json
 # the 10 public RBI KYC Directions ARE committed: the deployed app builds its index from them
 !data/raw/rbi/*.pdf
 !data/raw/rbi/*.json
-data/processed/
-data/index/
+# the prebuilt index IS committed, so the deployed app never rebuilds it (no CPU spike / throttling).
+# After re-ingesting, rebuild into an EMPTY data/index (old Chroma collections would be committed too).
 data/cache/
 evals/results/
 .pytest_cache/
