@@ -1,0 +1,16 @@
+[theme]
+base = "dark"
+primaryColor = "#2DD4BF"              # teal accent (buttons, links, focus)
+backgroundColor = "#0B1120"           # deep navy
+secondaryBackgroundColor = "#111827"  # slightly lighter panels (sidebar, cards, inputs)
+textColor = "#E5E7EB"                 # light grey text
+font = "sans serif"
+
+[client]
+toolbarMode = "viewer"                # hide developer options like the "Deploy" button for visitors
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
